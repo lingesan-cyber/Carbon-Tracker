@@ -1,4 +1,4 @@
-import api from './api';
+import api, { API_BASE_URL } from './api';
 
 const TOKEN_KEY = 'carbon_tracker_token';
 const USER_KEY = 'carbon_tracker_user';
@@ -46,9 +46,17 @@ const saveSession = (data) => {
   return { token: data.token, user };
 };
 
+const getBackendBaseUrl = () => {
+  const normalized = String(API_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(normalized)) {
+    return '';
+  }
+  return normalized.replace(/\/api$/i, '');
+};
+
 export const authService = {
   getGoogleAuthUrl() {
-    return '/oauth2/authorization/google';
+    return `${getBackendBaseUrl()}/oauth2/authorization/google`;
   },
 
   saveOAuthSession(data) {
