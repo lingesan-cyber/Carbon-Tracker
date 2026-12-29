@@ -1,0 +1,139 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    overflow-x: hidden;
+  }
+
+  body {
+    @apply bg-slate-50 text-slate-800 antialiased selection:bg-emerald-500 selection:text-white min-h-screen font-sans;
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    overflow-x: hidden;
+  }
+}
+
+/* RTL and Multilingual Typography Support */
+[dir="rtl"] {
+  direction: rtl;
+}
+
+[dir="rtl"] .text-left {
+  text-align: right;
+}
+
+[dir="rtl"] .text-right {
+  text-align: left;
+}
+
+/* Language specific font fallbacks */
+:lang(ur) {
+  font-family: 'Noto Nastaliq Urdu', 'Urdu Typesetting', 'Jameel Noori Nastaleeq', system-ui, -apple-system, sans-serif;
+  line-height: 1.8;
+}
+
+:lang(ta) {
+  font-family: 'Noto Sans Tamil', 'Mukta Malar', 'Latha', system-ui, -apple-system, sans-serif;
+}
+
+:lang(hi), :lang(mr) {
+  font-family: 'Noto Sans Devanagari', 'Mukta', 'Mangal', system-ui, -apple-system, sans-serif;
+}
+
+:lang(te) {
+  font-family: 'Noto Sans Telugu', 'Gautami', system-ui, -apple-system, sans-serif;
+}
+
+:lang(ml) {
+  font-family: 'Noto Sans Malayalam', 'Kartika', system-ui, -apple-system, sans-serif;
+}
+
+:lang(kn) {
+  font-family: 'Noto Sans Kannada', 'Tunga', system-ui, -apple-system, sans-serif;
+}
+
+:lang(bn) {
+  font-family: 'Noto Sans Bengali', 'Vrinda', system-ui, -apple-system, sans-serif;
+}
+
+:lang(gu) {
+  font-family: 'Noto Sans Gujarati', 'Shruti', system-ui, -apple-system, sans-serif;
+}
+
+:lang(pa) {
+  font-family: 'Noto Sans Gurmukhi', 'Raavi', system-ui, -apple-system, sans-serif;
+}
+
+:lang(or) {
+  font-family: 'Noto Sans Oriya', 'Kalinga', system-ui, -apple-system, sans-serif;
+}
+
+/* Custom modern scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Animation helpers */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes modalBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalDialogIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-modal-backdrop {
+  animation: modalBackdropIn 0.18s ease-out forwards;
+}
+
+.animate-modal-dialog {
+  animation: modalDialogIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}

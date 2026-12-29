@@ -1,0 +1,9 @@
+target/
+.env
+.env.*
+uploads/
+*.log
+.git/
+.vscode/
+src/main/resources/application-local.properties
+src/test/

@@ -1,0 +1,42 @@
+# Environment secrets
+.env
+.env.*
+backend/.env
+backend/.env.*
+!.env.example
+!backend/.env.example
+
+# IDE
+.vscode/
+.idea/
+
+# Backend
+backend/target/
+backend/src/main/resources/application.properties
+backend/src/main/resources/application-local.properties
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
+frontend/dev-dist/
+# Runtime uploads - never commit user documents
+backend/uploads/
+
+# Frontend environment examples
+!frontend/.env.example
+
+# Local development files
+scratch/
+
+# Sensitive certificates and keys
+*.pem
+*.key
+*.p12
+*.jks
