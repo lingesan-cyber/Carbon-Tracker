@@ -9,7 +9,6 @@ import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Custom OpenID Connect (OIDC) user service for Google OAuth2 login.
@@ -27,7 +26,6 @@ public class CustomOidcUserService extends OidcUserService {
     }
 
     @Override
-    @Transactional
     public OidcUser loadUser(OidcUserRequest userRequest) throws OAuth2AuthenticationException {
         log.debug("Loading OIDC user for registration: {}", userRequest.getClientRegistration().getRegistrationId());
         OidcUser oidcUser = super.loadUser(userRequest);

@@ -10,6 +10,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -137,20 +138,21 @@ String targetUrl = UriComponentsBuilder.fromUriString(redirectUri)
             Map<String, Object> attributes = oAuth2User.getAttributes();
             String email = extractEmail(oAuth2User);
             if (email != null && !email.isBlank()) {
-                email = email.toLowerCase().trim();
-                Optional<User> existingUser = userRepository.findByEmail(email);
+                final String normalizedEmail = email.toLowerCase().trim();
+                Optional<User> existingUser = userRepository.findByEmail(normalizedEmail)
+                        .or(() -> userRepository.findByEmailIgnoreCase(normalizedEmail));
                 if (existingUser.isPresent()) {
                     User user = existingUser.get();
                     if (!user.isActive()) {
-                        log.warn("OAuth2 login rejected: User account is deactivated for email {}", email);
+                        log.warn("OAuth2 login rejected: User account is deactivated for email {}", normalizedEmail);
                         return null;
                     }
                     return user;
                 }
 
                 // Defensive fallback: If user was not yet created, safely provision the new user
-                log.info("Provisioning user via OAuth2 success handler fallback for email: {}", email);
-                return provisionFallbackUser(email, attributes);
+                log.info("Provisioning user via OAuth2 success handler fallback for email: {}", normalizedEmail);
+                return provisionFallbackUser(normalizedEmail, attributes);
             } else {
                 log.error("No email attribute found in OAuth2 principal attributes. Keys: {}",
                         attributes != null ? attributes.keySet() : "null");
@@ -213,9 +215,25 @@ String targetUrl = UriComponentsBuilder.fromUriString(redirectUri)
                 ? passwordEncoder.encode(rawPassword)
                 : new BCryptPasswordEncoder().encode(rawPassword));
 
-        User saved = userRepository.save(newUser);
-        log.info("New user registered via OAuth2 fallback: id={}, email={}", saved.getId(), saved.getEmail());
-        return saved;
+        try {
+            User saved = userRepository.saveAndFlush(newUser);
+            log.info("New user registered via OAuth2 fallback: id={}, email={}", saved.getId(), saved.getEmail());
+            return saved;
+        } catch (DataIntegrityViolationException ex) {
+            if (!CustomOAuth2UserService.isUsersEmailUniqueViolation(ex)) {
+                throw ex;
+            }
+            User existing = userRepository.findByEmail(email)
+                    .or(() -> userRepository.findByEmailIgnoreCase(email))
+                    .orElseThrow(() -> ex);
+            if (!existing.isActive()) {
+                log.warn("Concurrent OAuth2 fallback login rejected: User account is deactivated for email {}", email);
+                return null;
+            }
+            log.info("Concurrent OAuth2 fallback login resolved to existing user: id={}, email={}",
+                    existing.getId(), existing.getEmail());
+            return existing;
+        }
     }
     private String resolveRedirectUri(HttpServletRequest request) {
         String resolved = OAuth2RedirectResolver.resolve(

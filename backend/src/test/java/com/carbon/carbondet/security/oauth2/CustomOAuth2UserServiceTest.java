@@ -3,6 +3,9 @@ package com.carbon.carbondet.security.oauth2;
 import com.carbon.carbondet.entity.User;
 import com.carbon.carbondet.enums.Role;
 import com.carbon.carbondet.repository.UserRepository;
+import com.carbon.carbondet.service.CacheInvalidationService;
+import com.carbon.carbondet.service.NotificationService;
+import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -10,6 +13,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.client.registration.ClientRegistration;
 import org.springframework.security.oauth2.client.userinfo.OAuth2UserRequest;
@@ -18,9 +22,16 @@ import org.springframework.security.oauth2.core.OAuth2AccessToken;
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.oauth2.core.user.OAuth2User;
 
+import java.sql.SQLException;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -228,5 +239,164 @@ class CustomOAuth2UserServiceTest {
                 .hasMessageContaining("account is deactivated");
 
         verify(userRepository, never()).save(any(User.class));
+    }
+
+    @Test
+    @DisplayName("Should link existing mixed-case email/password account without creating duplicate")
+    void shouldLinkExistingMixedCasePasswordAccount() {
+        Map<String, Object> attributes = Map.of(
+                "sub", "google-sub-case-123",
+                "email", "MixedCase@Example.com",
+                "email_verified", true,
+                "name", "Google Name"
+        );
+        when(mockOAuth2User.getAttributes()).thenReturn(attributes);
+
+        User existingPasswordUser = new User();
+        existingPasswordUser.setId(77L);
+        existingPasswordUser.setName("Original Password User");
+        existingPasswordUser.setEmail("MixedCase@Example.com");
+        existingPasswordUser.setRole(Role.USER);
+        existingPasswordUser.setActive(true);
+        existingPasswordUser.setPasswordHash("$2a$10$originalPasswordHash");
+
+        when(userRepository.findByEmail("mixedcase@example.com")).thenReturn(Optional.empty());
+        when(userRepository.findByEmailIgnoreCase("mixedcase@example.com"))
+                .thenReturn(Optional.of(existingPasswordUser));
+
+        OAuth2User result = customOAuth2UserService.processOAuth2User(dummyUserRequest, mockOAuth2User);
+
+        assertThat(result).isInstanceOf(CustomOAuth2User.class);
+        User linked = ((CustomOAuth2User) result).getUser();
+        assertThat(linked.getId()).isEqualTo(77L);
+        assertThat(linked.getName()).isEqualTo("Original Password User");
+        assertThat(linked.getPasswordHash()).isEqualTo("$2a$10$originalPasswordHash");
+        verify(userRepository, never()).save(any(User.class));
+        verify(userRepository, never()).saveAndFlush(any(User.class));
+    }
+
+    @Test
+    @DisplayName("Should recover cleanly from concurrent users_email_key duplicate violation without duplicate side effects")
+    void shouldRecoverFromConcurrentDuplicateKeyViolation() {
+        NotificationService notificationService = mock(NotificationService.class);
+        CacheInvalidationService cacheInvalidationService = mock(CacheInvalidationService.class);
+        customOAuth2UserService.setNotificationService(notificationService);
+        customOAuth2UserService.setCacheInvalidationService(cacheInvalidationService);
+
+        Map<String, Object> attributes = Map.of(
+                "sub", "google-sub-race-1",
+                "email", "race@example.com",
+                "email_verified", true,
+                "name", "Race User"
+        );
+        when(mockOAuth2User.getAttributes()).thenReturn(attributes);
+
+        User winner = new User();
+        winner.setId(201L);
+        winner.setName("Race User");
+        winner.setEmail("race@example.com");
+        winner.setRole(Role.USER);
+        winner.setActive(true);
+        winner.setPasswordHash("$2a$10$winnerHash");
+
+        when(userRepository.findByEmail("race@example.com"))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(winner));
+        when(userRepository.findByEmailIgnoreCase("race@example.com"))
+                .thenReturn(Optional.empty());
+        when(passwordEncoder.encode(anyString())).thenReturn("$2a$10$loserHash");
+
+        SQLException sqlEx = new SQLException(
+                "ERROR: duplicate key value violates unique constraint \"users_email_key\"", "23505");
+        ConstraintViolationException cve = new ConstraintViolationException(
+                "could not execute statement", sqlEx, "users_email_key");
+        when(userRepository.save(any(User.class)))
+                .thenThrow(new DataIntegrityViolationException("Duplicate email", cve));
+
+        OAuth2User result = customOAuth2UserService.processOAuth2User(dummyUserRequest, mockOAuth2User);
+
+        assertThat(result).isInstanceOf(CustomOAuth2User.class);
+        User resolved = ((CustomOAuth2User) result).getUser();
+        assertThat(resolved.getId()).isEqualTo(201L);
+        assertThat(resolved.getPasswordHash()).isEqualTo("$2a$10$winnerHash");
+
+        // Losing concurrent request must NOT emit duplicate notifications or cache evictions
+        verifyNoInteractions(notificationService, cacheInvalidationService);
+    }
+
+    @Test
+    @DisplayName("Should handle two concurrent threads registering the same Google email idempotently")
+    void shouldHandleConcurrentThreadsRegisteringSameEmail() throws Exception {
+        AtomicReference<User> storedUser = new AtomicReference<>();
+        CountDownLatch bothReadEmpty = new CountDownLatch(2);
+
+        when(userRepository.findByEmail("parallel@example.com")).thenAnswer(inv -> {
+            User existing = storedUser.get();
+            if (existing == null) {
+                bothReadEmpty.countDown();
+                bothReadEmpty.await();
+            }
+            return Optional.ofNullable(existing);
+        });
+        when(userRepository.findByEmailIgnoreCase("parallel@example.com"))
+                .thenAnswer(inv -> Optional.ofNullable(storedUser.get()));
+        when(passwordEncoder.encode(anyString())).thenReturn("$2a$10$parallelHash");
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> {
+            User candidate = inv.getArgument(0);
+            candidate.setId(301L);
+            if (storedUser.compareAndSet(null, candidate)) {
+                return candidate;
+            }
+            SQLException sqlEx = new SQLException(
+                    "ERROR: duplicate key value violates unique constraint \"users_email_key\"", "23505");
+            throw new DataIntegrityViolationException(
+                    "Duplicate email", new ConstraintViolationException("dup", sqlEx, "users_email_key"));
+        });
+
+        Map<String, Object> attributes = Map.of(
+                "sub", "google-sub-parallel",
+                "email", "parallel@example.com",
+                "email_verified", true,
+                "name", "Parallel User"
+        );
+        when(mockOAuth2User.getAttributes()).thenReturn(attributes);
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<OAuth2User>> futures = pool.invokeAll(List.of(
+                    () -> customOAuth2UserService.processOAuth2User(dummyUserRequest, mockOAuth2User),
+                    () -> customOAuth2UserService.processOAuth2User(dummyUserRequest, mockOAuth2User)
+            ));
+            User first = ((CustomOAuth2User) futures.get(0).get()).getUser();
+            User second = ((CustomOAuth2User) futures.get(1).get()).getUser();
+            assertThat(first.getId()).isEqualTo(301L);
+            assertThat(second.getId()).isEqualTo(301L);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("Should rethrow unrelated DataIntegrityViolationException instead of swallowing it")
+    void shouldRethrowUnrelatedDatabaseIntegrityException() {
+        Map<String, Object> attributes = Map.of(
+                "sub", "google-sub-err",
+                "email", "dberror@example.com",
+                "email_verified", true,
+                "name", "DB Error User"
+        );
+        when(mockOAuth2User.getAttributes()).thenReturn(attributes);
+        when(userRepository.findByEmail("dberror@example.com")).thenReturn(Optional.empty());
+        when(userRepository.findByEmailIgnoreCase("dberror@example.com")).thenReturn(Optional.empty());
+        when(passwordEncoder.encode(anyString())).thenReturn("$2a$10$hash");
+
+        SQLException notNullSqlEx = new SQLException(
+                "ERROR: null value in column \"name\" violates not-null constraint", "23502");
+        DataIntegrityViolationException unrelated = new DataIntegrityViolationException(
+                "Not null violation", new ConstraintViolationException("not null", notNullSqlEx, null));
+        when(userRepository.save(any(User.class))).thenThrow(unrelated);
+
+        assertThatThrownBy(() -> customOAuth2UserService.processOAuth2User(dummyUserRequest, mockOAuth2User))
+                .isSameAs(unrelated);
     }
 }
