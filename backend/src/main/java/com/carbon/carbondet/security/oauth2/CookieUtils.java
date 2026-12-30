@@ -3,6 +3,8 @@ package com.carbon.carbondet.security.oauth2;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -10,10 +12,13 @@ import java.io.ObjectInputFilter;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.util.Base64;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
 public final class CookieUtils {
+
+    private static final Logger log = LoggerFactory.getLogger(CookieUtils.class);
 
     private CookieUtils() {}
 
@@ -87,7 +92,7 @@ public final class CookieUtils {
         try (ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
              ObjectOutputStream objectOutputStream = new ObjectOutputStream(byteArrayOutputStream)) {
             objectOutputStream.writeObject(object);
-            return Base64.getUrlEncoder().encodeToString(byteArrayOutputStream.toByteArray());
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(byteArrayOutputStream.toByteArray());
         } catch (Exception e) {
             throw new IllegalArgumentException("Failed to serialize object for cookie", e);
         }
@@ -120,7 +125,8 @@ public final class CookieUtils {
             return ObjectInputFilter.Status.UNDECIDED;
         }
         if (clazz.isArray()) {
-            return clazz.getComponentType() == String.class
+            Class<?> componentType = clazz.getComponentType();
+            return componentType == String.class || componentType == Map.Entry.class
                     ? ObjectInputFilter.Status.ALLOWED
                     : ObjectInputFilter.Status.REJECTED;
         }
@@ -142,6 +148,7 @@ public final class CookieUtils {
                 return cls.isInstance(obj) ? cls.cast(obj) : null;
             }
         } catch (Exception e) {
+            log.warn("Failed to deserialize cookie '{}': {}", cookie.getName(), e.getClass().getSimpleName());
             return null;
         }
     }

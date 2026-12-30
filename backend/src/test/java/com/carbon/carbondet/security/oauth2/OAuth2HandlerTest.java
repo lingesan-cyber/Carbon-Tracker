@@ -13,10 +13,15 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.client.registration.ClientRegistration;
+import org.springframework.security.oauth2.client.registration.InMemoryClientRegistrationRepository;
+import org.springframework.security.oauth2.client.web.DefaultOAuth2AuthorizationRequestResolver;
+import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest;
 
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.Optional;
 
@@ -270,5 +275,110 @@ class OAuth2HandlerTest {
         assertThat(cookie).isNotNull();
         assertThat(cookie.getSecure()).isTrue();
         assertThat(cookie.isHttpOnly()).isTrue();
+    }
+
+    @Test
+    @DisplayName("Cookie repository round-trips real Google OAuth2AuthorizationRequest with scopes, nonce, and PKCE over HTTPS")
+    void cookieRepositoryRoundTripsRealGoogleAuthorizationRequestWithPkceAndNonce() {
+        ClientRegistration google = ClientRegistration.withRegistrationId("google")
+                .clientId("test-google-client-id")
+                .clientSecret("test-google-client-secret")
+                .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
+                .redirectUri("{baseUrl}/login/oauth2/code/{registrationId}")
+                .scope("openid", "profile", "email")
+                .authorizationUri("https://accounts.google.com/o/oauth2/v2/auth")
+                .tokenUri("https://oauth2.googleapis.com/token")
+                .userInfoUri("https://openidconnect.googleapis.com/v1/userinfo")
+                .userNameAttributeName("sub")
+                .jwkSetUri("https://www.googleapis.com/oauth2/v3/certs")
+                .clientName("Google")
+                .build();
+
+        DefaultOAuth2AuthorizationRequestResolver resolver =
+                new DefaultOAuth2AuthorizationRequestResolver(
+                        new InMemoryClientRegistrationRepository(google),
+                        "/oauth2/authorization");
+
+        MockHttpServletRequest initRequest = new MockHttpServletRequest("GET", "/oauth2/authorization/google");
+        initRequest.setScheme("https");
+        initRequest.setServerName("carbon-tracker-0h7i.onrender.com");
+        initRequest.setServerPort(443);
+        initRequest.setServletPath("/oauth2/authorization/google");
+        initRequest.addHeader("X-Forwarded-Proto", "https");
+
+        OAuth2AuthorizationRequest original = resolver.resolve(initRequest);
+        assertThat(original).isNotNull();
+        assertThat(original.getScopes()).containsExactlyInAnyOrder("openid", "profile", "email");
+        assertThat(original.getAdditionalParameters()).containsKeys("nonce", "code_challenge", "code_challenge_method");
+        assertThat(original.getAttributes()).containsKeys("registration_id", "nonce", "code_verifier");
+
+        HttpCookieOAuth2AuthorizationRequestRepository repository =
+                new HttpCookieOAuth2AuthorizationRequestRepository();
+
+        // Simulate initiation behind Render HTTPS proxy
+        MockHttpServletResponse initResponse = new MockHttpServletResponse();
+        repository.saveAuthorizationRequest(original, initRequest, initResponse);
+
+        var cookie = initResponse.getCookie(HttpCookieOAuth2AuthorizationRequestRepository.OAUTH2_AUTHORIZATION_REQUEST_COOKIE_NAME);
+        assertThat(cookie).isNotNull();
+        assertThat(cookie.getPath()).isEqualTo("/");
+        assertThat(cookie.isHttpOnly()).isTrue();
+        assertThat(cookie.getSecure()).isTrue();
+        assertThat(cookie.getMaxAge()).isEqualTo(180);
+        assertThat(cookie.getAttribute("SameSite")).isEqualTo("Lax");
+        assertThat(cookie.getValue()).doesNotContain("=");
+        assertThat(cookie.getValue().length()).isLessThan(4000);
+
+        // Simulate Google callback request returning the cookie over HTTPS
+        MockHttpServletRequest callbackRequest = new MockHttpServletRequest("GET", "/login/oauth2/code/google");
+        callbackRequest.setScheme("https");
+        callbackRequest.setServerName("carbon-tracker-0h7i.onrender.com");
+        callbackRequest.setServerPort(443);
+        callbackRequest.setServletPath("/login/oauth2/code/google");
+        callbackRequest.addHeader("X-Forwarded-Proto", "https");
+        callbackRequest.setCookies(cookie);
+
+        OAuth2AuthorizationRequest restored = repository.loadAuthorizationRequest(callbackRequest);
+        assertThat(restored).isNotNull();
+        assertThat(restored.getState()).isEqualTo(original.getState());
+        assertThat(restored.getClientId()).isEqualTo(original.getClientId());
+        assertThat(restored.getRedirectUri()).isEqualTo("https://carbon-tracker-0h7i.onrender.com/login/oauth2/code/google");
+        assertThat(restored.getScopes()).containsExactlyInAnyOrder("openid", "profile", "email");
+        assertThat(restored.getAdditionalParameters()).isEqualTo(original.getAdditionalParameters());
+        assertThat(restored.getAttributes()).isEqualTo(original.getAttributes());
+
+        // Remove on callback completion preserves matching cookie attributes for browser deletion
+        MockHttpServletResponse callbackResponse = new MockHttpServletResponse();
+        OAuth2AuthorizationRequest removed = repository.removeAuthorizationRequest(callbackRequest, callbackResponse);
+        assertThat(removed).isNotNull();
+        assertThat(removed.getState()).isEqualTo(original.getState());
+
+        var deletedCookie = callbackResponse.getCookie(HttpCookieOAuth2AuthorizationRequestRepository.OAUTH2_AUTHORIZATION_REQUEST_COOKIE_NAME);
+        assertThat(deletedCookie).isNotNull();
+        assertThat(deletedCookie.getMaxAge()).isZero();
+        assertThat(deletedCookie.getPath()).isEqualTo("/");
+        assertThat(deletedCookie.isHttpOnly()).isTrue();
+        assertThat(deletedCookie.getSecure()).isTrue();
+        assertThat(deletedCookie.getAttribute("SameSite")).isEqualTo("Lax");
+    }
+
+    @Test
+    @DisplayName("Cookie deserialization still rejects disallowed classes and corrupted values")
+    void cookieDeserializationRejectsDisallowedAndCorruptedPayloads() {
+        String disallowedPayload = CookieUtils.serialize(new ArrayList<>(java.util.List.of("unexpected")));
+        var disallowedCookie = new jakarta.servlet.http.Cookie(
+                HttpCookieOAuth2AuthorizationRequestRepository.OAUTH2_AUTHORIZATION_REQUEST_COOKIE_NAME,
+                disallowedPayload);
+        assertThat(CookieUtils.deserialize(disallowedCookie, Object.class)).isNull();
+
+        var corruptedCookie = new jakarta.servlet.http.Cookie(
+                HttpCookieOAuth2AuthorizationRequestRepository.OAUTH2_AUTHORIZATION_REQUEST_COOKIE_NAME,
+                "not-valid-base64-serialized-data");
+        assertThat(CookieUtils.deserialize(corruptedCookie, OAuth2AuthorizationRequest.class)).isNull();
+
+        var missingCookieRequest = new MockHttpServletRequest();
+        HttpCookieOAuth2AuthorizationRequestRepository repository =
+                new HttpCookieOAuth2AuthorizationRequestRepository();
+        assertThat(repository.loadAuthorizationRequest(missingCookieRequest)).isNull();
     }
 }
